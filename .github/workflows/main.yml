@@ -1,0 +1,108 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - '*'            # 推送任意 tag 触发；只想匹配 v1.0.0 这类 tag 可改成 'v*'
+  workflow_dispatch:   # 也可以在 Actions 页面手动触发：只构建、上传 artifact，不创建 Release
+
+permissions:
+  contents: write      # 创建 Release 需要写权限
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build & Release
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Resolve version
+        id: meta
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0"
+          fi
+          # CFBundleShortVersionString 只接受数字版本号，去掉 -beta 之类的后缀
+          VERSION="${VERSION%%-*}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Building version ${VERSION}"
+
+      - name: Build app
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project minimize.xcodeproj \
+            -scheme minimize \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath build \
+            MARKETING_VERSION="${VERSION}" \
+            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package app
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release/minimize.app"
+          NAME="minimize-${GITHUB_REF_NAME//\//-}"
+          mkdir -p dist
+
+          # zip：ditto 会保留 .app 包内的符号链接与权限
+          ditto -c -k --sequesterRsrc --keepParent "${APP}" "dist/${NAME}.zip"
+
+          # dmg：内含 Applications 快捷方式，打开后拖入即可安装
+          rm -rf dist/dmg && mkdir -p dist/dmg
+          cp -R "${APP}" dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create \
+            -volname "minimize ${VERSION}" \
+            -srcfolder dist/dmg \
+            -ov -format UDZO \
+            "dist/${NAME}.dmg"
+          rm -rf dist/dmg
+
+          ls -lh dist
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: minimize-${{ github.ref_name }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          files: |
+            dist/*.zip
+            dist/*.dmg
+          generate_release_notes: true
+          body: |
+            ## 安装说明
+
+            1. 下载 `minimize-${{ github.ref_name }}.dmg`（或 `.zip`），将 `minimize.app` 拖入「应用程序」。
+            2. 本构建使用 ad-hoc 签名、未经 Apple 公证。首次打开若提示“已损坏”或“无法验证开发者”，请执行：
+               `xattr -dr com.apple.quarantine /Applications/minimize.app`
+               或前往「系统设置 → 隐私与安全性」点击「仍要打开」。
+            3. 首次启动后按引导授予「辅助功能」权限。
