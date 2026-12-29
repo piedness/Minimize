@@ -41,7 +41,8 @@ final class CornerBadgeController {
 
         switch currentPresentation {
         case .result:
-            // 结果反馈播放中：只记录新的预览内容，播完后自动切回预览
+            // 结果反馈播放中：只记录新的预览内容与屏幕，播完后自动切回预览
+            currentScreen = screen
             break
         case .preview, .pressed:
             repositionWindow(on: screen)

@@ -12,6 +12,8 @@ enum CornerBadgeKind: Equatable {
     case close
     case minimize
     case ignore
+    /// 动作执行失败（例如未授予辅助功能权限）
+    case denied
 
     init(mode: AppGestureConfig.Mode) {
         switch mode {
@@ -21,12 +23,13 @@ enum CornerBadgeKind: Equatable {
         }
     }
 
-    /// 图标：关闭 × / 最小化 − / 无操作 举手
+    /// 图标：关闭 × / 最小化 − / 无操作 举手 / 失败 警告
     var symbolName: String {
         switch self {
         case .close: return "xmark"
         case .minimize: return "minus"
         case .ignore: return "hand.raised.fill"
+        case .denied: return "exclamationmark.triangle.fill"
         }
     }
 
@@ -38,6 +41,7 @@ enum CornerBadgeKind: Equatable {
         case .close: return Color(red: 1.00, green: 0.38, blue: 0.33)
         case .minimize: return Color(red: 1.00, green: 0.78, blue: 0.30)
         case .ignore: return Color(white: 0.66)
+        case .denied: return Color(red: 0.72, green: 0.73, blue: 0.76)
         }
     }
 
@@ -46,6 +50,7 @@ enum CornerBadgeKind: Equatable {
         case .close: return Color(red: 0.78, green: 0.07, blue: 0.05)
         case .minimize: return Color(red: 0.93, green: 0.48, blue: 0.03)
         case .ignore: return Color(white: 0.30)
+        case .denied: return Color(red: 0.34, green: 0.35, blue: 0.38)
         }
     }
 
@@ -54,6 +59,7 @@ enum CornerBadgeKind: Equatable {
         case .close: return 0.82
         case .minimize: return 0.84
         case .ignore: return 0.72
+        case .denied: return 0.82
         }
     }
 
@@ -62,6 +68,7 @@ enum CornerBadgeKind: Equatable {
         case .close: return 0.90
         case .minimize: return 0.90
         case .ignore: return 0.82
+        case .denied: return 0.90
         }
     }
 
@@ -71,6 +78,7 @@ enum CornerBadgeKind: Equatable {
         case .close: return Color(red: 1.00, green: 0.23, blue: 0.19)
         case .minimize: return Color(red: 1.00, green: 0.62, blue: 0.10)
         case .ignore: return .black
+        case .denied: return .black
         }
     }
 
@@ -79,6 +87,7 @@ enum CornerBadgeKind: Equatable {
         case .close: return 0.34
         case .minimize: return 0.30
         case .ignore: return 0
+        case .denied: return 0
         }
     }
 
@@ -88,6 +97,7 @@ enum CornerBadgeKind: Equatable {
         case .close: return Color(red: 1.00, green: 0.36, blue: 0.31)
         case .minimize: return Color(red: 1.00, green: 0.72, blue: 0.24)
         case .ignore: return Color(white: 0.88)
+        case .denied: return Color(white: 0.88)
         }
     }
 }

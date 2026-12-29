@@ -17,19 +17,6 @@ struct minimizeApp: App {
         let gc = AppGestureConfig()
         _gestureConfig = StateObject(wrappedValue: gc)
         _monitor = StateObject(wrappedValue: CornerClickMonitor(gestureConfig: gc))
-
-        let hasCompletedSetup = UserDefaults.standard.bool(
-            forKey: "TopRightCloser.hasCompletedFirstLaunchSetup"
-        )
-        if !hasCompletedSetup {
-            if gc.hasCustomConfig {
-                UserDefaults.standard.set(true, forKey: "TopRightCloser.hasCompletedFirstLaunchSetup")
-            } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    Self.openSetupWindow(with: gc)
-                }
-            }
-        }
     }
 
     var body: some Scene {
@@ -38,13 +25,11 @@ struct minimizeApp: App {
             Toggle("启用", isOn: $monitor.isEnabled)
             Divider()
             SettingsLink {
-                Text("设置")
+                Text("设置…")
             }
-//            Button("重新引导设置") {
-//                Self.openSetupWindow(with: gestureConfig)
-//            }
+            .keyboardShortcut(",", modifiers: .command)
             Divider()
-            Button("退出") { NSApplication.shared.terminate(nil) }
+            Button("退出 Minimize") { NSApplication.shared.terminate(nil) }
                 .keyboardShortcut("q")
         }
         .menuBarExtraStyle(.menu)
@@ -52,22 +37,5 @@ struct minimizeApp: App {
         Settings {
             SettingsView(gestureConfig: gestureConfig)
         }
-    }
-
-    // MARK: - 引导/设置窗口
-
-    static func openSetupWindow(with gestureConfig: AppGestureConfig) {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-
-        let host = NSHostingController(
-            rootView: FirstLaunchSetupView(gestureConfig: gestureConfig)
-        )
-        let window = NSWindow(contentViewController: host)
-        window.title = "欢迎使用 Minimize"
-        window.setContentSize(NSSize(width: 440, height: 480))
-        window.styleMask = [.titled, .closable]
-        window.center()
-        window.makeKeyAndOrderFront(nil)
     }
 }

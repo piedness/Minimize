@@ -95,17 +95,14 @@ final class AppGestureConfig: ObservableObject {
         save()
     }
 
-    /// 是否有任何自定义配置
-    var hasCustomConfig: Bool {
-        !singleClickConfig.isEmpty || !doubleClickConfig.isEmpty
-    }
-
     /// 指定 App 是否有任何自定义手势设定（区别于全局默认）
     func isCustomized(for bundleID: String) -> Bool {
         singleClickConfig[bundleID] != nil || doubleClickConfig[bundleID] != nil
     }
 
     private func load() {
+        var didMigrate = false
+
         // 加载单击默认模式（兼容旧版 key）
         if let raw = UserDefaults.standard.string(forKey: singleClickDefaultKey),
            let mode = Mode(rawValue: raw) {
@@ -114,7 +111,7 @@ final class AppGestureConfig: ObservableObject {
                   let mode = Mode(rawValue: raw) {
             // 从旧版 key 迁移
             singleClickDefaultMode = mode
-            UserDefaults.standard.removeObject(forKey: legacyDefaultModeKey)
+            didMigrate = true
         }
 
         // 加载双击默认模式
@@ -131,7 +128,7 @@ final class AppGestureConfig: ObservableObject {
                   let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
             // 从旧版 key 迁移
             singleClickConfig = decoded.compactMapValues { Mode(rawValue: $0) }
-            UserDefaults.standard.removeObject(forKey: legacyStorageKey)
+            didMigrate = true
         } else {
             singleClickConfig = [:]
         }
@@ -142,6 +139,13 @@ final class AppGestureConfig: ObservableObject {
             doubleClickConfig = decoded.compactMapValues { Mode(rawValue: $0) }
         } else {
             doubleClickConfig = [:]
+        }
+
+        // 先把迁移结果写入新 key，再清理旧 key，避免下次启动时数据丢失
+        if didMigrate {
+            save()
+            UserDefaults.standard.removeObject(forKey: legacyDefaultModeKey)
+            UserDefaults.standard.removeObject(forKey: legacyStorageKey)
         }
     }
 

@@ -22,11 +22,13 @@ final class CornerClickMonitor: ObservableObject {
         }
     }
 
-    private let doubleClickInterval: TimeInterval = 0.3
     /// 悬停意图延迟：短暂过滤「只是路过角落」的指针，避免徽标误闪
     private let hoverIntentDelay: TimeInterval = 0.07
+    /// 判定双击时允许的指针位移（同一角落内的轻微抖动）
+    private let doubleClickSlop: CGFloat = 8
     private var globalClickMonitor: Any?
     private var globalMoveMonitor: Any?
+    private var appActivationObserver: AnyCancellable?
 
     private let gestureConfig: AppGestureConfig
     private let badge = CornerBadgeController()
@@ -39,21 +41,22 @@ final class CornerClickMonitor: ObservableObject {
         let screen: NSScreen
         let frontApp: NSRunningApplication
         let bundleID: String
+        let mode: AppGestureConfig.Mode
+        let location: NSPoint
         let timer: Timer
     }
     private var pendingClick: PendingClick?
 
     init(gestureConfig: AppGestureConfig) {
         self.gestureConfig = gestureConfig
-        requestAccessibilityPermission()
+        AccessibilityPermission.requestPromptIfNeeded()
         startMonitoring()
+        observeFrontmostAppChanges()
     }
 
-    deinit { stopMonitoring() }
-
-    private func requestAccessibilityPermission() {
-        let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-        AXIsProcessTrustedWithOptions(options)
+    deinit {
+        stopMonitoring()
+        appActivationObserver?.cancel()
     }
 
     private func startMonitoring() {
@@ -70,6 +73,17 @@ final class CornerClickMonitor: ObservableObject {
         if let globalMoveMonitor { NSEvent.removeMonitor(globalMoveMonitor) }
         globalClickMonitor = nil
         globalMoveMonitor = nil
+    }
+
+    /// 悬停期间前台 App 变化（如 Cmd+Tab）时同步预览图标，避免图标与实际执行的动作不一致
+    private func observeFrontmostAppChanges() {
+        appActivationObserver = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.isEnabled, self.isHovering else { return }
+                self.badge.updatePreviewKind(self.previewKind())
+            }
     }
 
     // MARK: - 悬停
@@ -134,48 +148,75 @@ final class CornerClickMonitor: ObservableObject {
         guard let frontApp = NSWorkspace.shared.frontmostApplication,
               let bundleID = frontApp.bundleIdentifier else { return }
 
+        // 不操作本应用自己的窗口（例如打开设置页时）
+        guard frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+
         // 若悬停意图延迟尚未触发，点击会直接让徽标以按压态出现
         cancelPendingShow()
 
-        // 双击检测
-        if let pending = pendingClick {
+        // 双击检测：必须是同一屏幕、同一 App 且位置相近的第二击
+        if let pending = pendingClick,
+           isDoubleClick(pending, screen: screen, location: location, app: frontApp) {
             pending.timer.invalidate()
             pendingClick = nil
             let mode = gestureConfig.doubleClickMode(for: bundleID)
             // 第二下只做按压回弹，图标切换留给结果反馈，避免预览图标在半途闪烁
             badge.press(on: screen)
             execute(mode: mode, on: screen, app: frontApp, bundleID: bundleID)
-        } else {
-            let mode = gestureConfig.singleClickMode(for: bundleID)
-            badge.press(on: screen, kind: CornerBadgeKind(mode: mode))
-            let timer = Timer.scheduledTimer(withTimeInterval: doubleClickInterval, repeats: false) { [weak self] _ in
-                guard let self, let pending = self.pendingClick else { return }
-                self.pendingClick = nil
-                guard self.isEnabled else { return }
-                self.execute(mode: self.gestureConfig.singleClickMode(for: pending.bundleID),
-                             on: pending.screen, app: pending.frontApp, bundleID: pending.bundleID)
-            }
-            pendingClick = PendingClick(screen: screen, frontApp: frontApp,
-                                        bundleID: bundleID, timer: timer)
+            return
         }
+
+        // 不符合双击条件：放弃上一次待定的单击，以本次点击重新开始计时
+        if let pending = pendingClick {
+            pending.timer.invalidate()
+            pendingClick = nil
+        }
+
+        let mode = gestureConfig.singleClickMode(for: bundleID)
+        badge.press(on: screen, kind: CornerBadgeKind(mode: mode))
+
+        // 使用 common 模式，避免右键同时弹出菜单时主线程进入 event tracking 导致计时器停摆
+        let timer = Timer(timeInterval: NSEvent.doubleClickInterval, repeats: false) { [weak self] _ in
+            guard let self, let pending = self.pendingClick else { return }
+            self.pendingClick = nil
+            guard self.isEnabled else { return }
+            self.execute(mode: pending.mode, on: pending.screen,
+                         app: pending.frontApp, bundleID: pending.bundleID)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pendingClick = PendingClick(screen: screen, frontApp: frontApp, bundleID: bundleID,
+                                    mode: mode, location: location, timer: timer)
+    }
+
+    private func isDoubleClick(_ pending: PendingClick, screen: NSScreen,
+                               location: NSPoint, app: NSRunningApplication) -> Bool {
+        guard pending.screen === screen,
+              pending.frontApp.processIdentifier == app.processIdentifier else { return false }
+        let dx = location.x - pending.location.x
+        let dy = location.y - pending.location.y
+        return (dx * dx + dy * dy).squareRoot() <= doubleClickSlop
     }
 
     private func execute(mode: AppGestureConfig.Mode, on screen: NSScreen,
                          app: NSRunningApplication, bundleID: String) {
-        // 结果反馈与动作同时触发：图标切换为实际执行的动作，并播放回弹与光环
-        badge.showResult(CornerBadgeKind(mode: mode), on: screen)
-
         switch mode {
         case .ignore:
-            break
-        case .minimize:
-            minimizeFocusedWindow(of: app)
-            focusNextWindow()
-        case .close:
-            closeFocusedWindow(of: app)
-            focusNextWindow()
+            badge.showResult(.ignore, on: screen)
+        case .minimize, .close:
+            guard AccessibilityPermission.isGranted else {
+                // 未授权时明确反馈失败，不再切换焦点，避免「窗口没动、焦点却被切走」
+                badge.showResult(.denied, on: screen)
+                AccessibilityPermission.requestPromptIfNeeded()
+                refreshPreviewAfterAction()
+                return
+            }
+            // 结果反馈与动作同时触发：图标切换为实际执行的动作，并播放回弹与光环
+            let succeeded = mode == .minimize
+                ? minimizeFocusedWindow(of: app)
+                : closeFocusedWindow(of: app)
+            badge.showResult(succeeded ? CornerBadgeKind(mode: mode) : .denied, on: screen)
+            if succeeded { focusNextWindow() }
         }
-
         refreshPreviewAfterAction()
     }
 
@@ -201,48 +242,61 @@ final class CornerClickMonitor: ObservableObject {
 
     // MARK: - 窗口操作
 
-    private func closeFocusedWindow(of app: NSRunningApplication) {
+    /// 将 CFTypeRef 安全转换为 AXUIElement，避免异常返回值强制转换导致崩溃
+    private func axElement(_ value: CFTypeRef?) -> AXUIElement? {
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private func focusedWindow(of app: NSRunningApplication) -> AXUIElement? {
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         var focusedWindow: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWindow) == .success,
-              let window = focusedWindow else { return }
+        guard AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWindow) == .success else {
+            return nil
+        }
+        return axElement(focusedWindow)
+    }
+
+    private func closeFocusedWindow(of app: NSRunningApplication) -> Bool {
+        guard let window = focusedWindow(of: app) else { return false }
 
         var closeButton: CFTypeRef?
-        if AXUIElementCopyAttributeValue(window as! AXUIElement, kAXCloseButtonAttribute as CFString, &closeButton) == .success,
-           let button = closeButton {
-            AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
-            return
+        if AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &closeButton) == .success,
+           let button = axElement(closeButton),
+           AXUIElementPerformAction(button, kAXPressAction as CFString) == .success {
+            return true
         }
-        sendCommandW(to: app.processIdentifier)
+        return sendCommandW(to: app.processIdentifier)
     }
 
-    private func minimizeFocusedWindow(of app: NSRunningApplication) {
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        var focusedWindow: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWindow) == .success,
-              let window = focusedWindow else { return }
+    private func minimizeFocusedWindow(of app: NSRunningApplication) -> Bool {
+        guard let window = focusedWindow(of: app) else { return false }
 
         var minimizeButton: CFTypeRef?
-        if AXUIElementCopyAttributeValue(window as! AXUIElement, kAXMinimizeButtonAttribute as CFString, &minimizeButton) == .success,
-           let button = minimizeButton {
-            AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
-            return
+        if AXUIElementCopyAttributeValue(window, kAXMinimizeButtonAttribute as CFString, &minimizeButton) == .success,
+           let button = axElement(minimizeButton),
+           AXUIElementPerformAction(button, kAXPressAction as CFString) == .success {
+            return true
         }
-        AXUIElementSetAttributeValue(window as! AXUIElement, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        return AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success
     }
 
-    private func sendCommandW(to pid: pid_t) {
+    private func sendCommandW(to pid: pid_t) -> Bool {
         let src = CGEventSource(stateID: .hidSystemState)
-        let down = CGEvent(keyboardEventSource: src, virtualKey: 0x0D, keyDown: true)
-        let up = CGEvent(keyboardEventSource: src, virtualKey: 0x0D, keyDown: false)
-        down?.flags = .maskCommand
-        up?.flags = .maskCommand
-        down?.postToPid(pid)
-        up?.postToPid(pid)
+        guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0x0D, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: 0x0D, keyDown: false) else {
+            return false
+        }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.postToPid(pid)
+        up.postToPid(pid)
+        return true
     }
 
     private func focusNextWindow() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, self.isEnabled else { return }
             guard let infos = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
                     as? [[String: Any]] else { return }
             let ourPID = ProcessInfo.processInfo.processIdentifier
@@ -260,7 +314,7 @@ final class CornerClickMonitor: ObservableObject {
                     let alpha = info[kCGWindowAlpha as String] as? Double,
                     alpha >= 0.9
                 else { continue }
-                app.activate(options: .activateIgnoringOtherApps)
+                _ = app.activate(options: [])
                 return
             }
         }
