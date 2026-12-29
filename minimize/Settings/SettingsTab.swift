@@ -47,7 +47,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     /// 每个标签页对应的窗口内容尺寸（配合 windowResizability(.contentSize) 自动调整窗口）
     var size: CGSize {
         switch self {
-        case .general: return CGSize(width: 440, height: 340)
+        case .general: return CGSize(width: 440, height: 376)
         case .apps:    return CGSize(width: 440, height: 424)
         }
     }

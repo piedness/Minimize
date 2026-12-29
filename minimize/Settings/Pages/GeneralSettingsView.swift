@@ -6,17 +6,19 @@
 import SwiftUI
 import AppKit
 
-/// 基础设置页：全局默认手势 + 辅助功能权限
+/// 基础设置页：全局默认手势 + 开机自启动 + 辅助功能权限
 ///
 /// 采用 Mos 式平面两列表单：左侧标签右对齐、右侧控件左对齐，不使用分组卡片与分割线。
 /// 垂直节奏按设计稿取值：轨道间距 10、权限行上距 22、按钮上距 19、脚注上距 11。
 struct GeneralSettingsView: View {
     @ObservedObject var gestureConfig: AppGestureConfig
+    @StateObject private var launchAtLogin = LaunchAtLogin()
 
     @State private var singleMode: AppGestureConfig.Mode
     @State private var doubleMode: AppGestureConfig.Mode
     @State private var isAccessibilityGranted = AccessibilityPermission.isGranted
     @State private var showClearConfirmation = false
+    @State private var showDisableLaunchAtLoginConfirmation = false
 
     private enum Layout {
         static let labelWidth: CGFloat = 84
@@ -52,6 +54,21 @@ struct GeneralSettingsView: View {
                     ModeChips(selection: $doubleMode,
                               showsLabels: true,
                               accessibilityTitle: "双击右键的默认行为")
+                }
+
+                preferenceRow("开机自启动") {
+                    Toggle("开机自启动", isOn: launchAtLoginBinding)
+                        .toggleStyle(.checkbox)
+                        .labelsHidden()
+                        .help("登录系统时自动启动 Minimize")
+                }
+                .alert("确定要关闭开机自启动吗？", isPresented: $showDisableLaunchAtLoginConfirmation) {
+                    Button("关闭自启动", role: .destructive) {
+                        launchAtLogin.setEnabled(false)
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("关闭后，登录系统时将不会自动启动 Minimize。")
                 }
             }
 
@@ -92,6 +109,7 @@ struct GeneralSettingsView: View {
         .onAppear(perform: syncFromConfig)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             isAccessibilityGranted = AccessibilityPermission.isGranted
+            launchAtLogin.refresh()
         }
     }
 
@@ -153,10 +171,24 @@ struct GeneralSettingsView: View {
 
     // MARK: - 行为
 
+    /// 开关状态直接读写系统登录项（`LaunchAtLogin`），不经过 UserDefaults。
+    /// 取消勾选时先弹窗二次确认，确认前不改动系统登录项，避免误触。
+    private var launchAtLoginBinding: Binding<Bool> {
+        Binding(get: { launchAtLogin.isEnabled },
+                set: { newValue in
+                    if !newValue && launchAtLogin.isEnabled {
+                        showDisableLaunchAtLoginConfirmation = true
+                    } else {
+                        launchAtLogin.setEnabled(newValue)
+                    }
+                })
+    }
+
     private func syncFromConfig() {
         singleMode = gestureConfig.singleClickDefaultMode
         doubleMode = gestureConfig.doubleClickDefaultMode
         isAccessibilityGranted = AccessibilityPermission.isGranted
+        launchAtLogin.refresh()
     }
 
     private func applyDefaults() {
