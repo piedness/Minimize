@@ -1,6 +1,6 @@
 //
 //  CornerBadgeController.swift
-//  macOSextension
+//  minimize
 //
 //  Created by piednes on 2026-12-21.
 //
