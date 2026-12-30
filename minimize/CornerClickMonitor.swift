@@ -132,9 +132,10 @@ final class CornerClickMonitor: ObservableObject {
         pendingShowWorkItem = nil
     }
 
-    /// 悬停预览应显示的图标：取当前前台 App 的「单击右键」设定
+    /// 悬停预览应显示的图标：取当前手势目标 App 的「单击右键」设定
     private func previewKind() -> CornerBadgeKind {
-        let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        let bundleID = targetApp()?.bundleIdentifier
+            ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
         return CornerBadgeKind(mode: gestureConfig.singleClickMode(for: bundleID))
     }
 
@@ -145,11 +146,10 @@ final class CornerClickMonitor: ObservableObject {
               let screen = screen(containing: location),
               isInTopRightCorner(location, of: screen) else { return }
 
-        guard let frontApp = NSWorkspace.shared.frontmostApplication,
+        // 目标 App 不一定是「前台 App」：最上层窗口处于灰色未激活态时，前台 App 自己没有可用窗口，
+        // 需要以下层最上层可见窗口的所属 App 为目标（见 targetApp()）
+        guard let frontApp = targetApp(),
               let bundleID = frontApp.bundleIdentifier else { return }
-
-        // 不操作本应用自己的窗口（例如打开设置页时）
-        guard frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
 
         // 若悬停意图延迟尚未触发，点击会直接让徽标以按压态出现
         cancelPendingShow()
@@ -215,7 +215,7 @@ final class CornerClickMonitor: ObservableObject {
                 ? minimizeFocusedWindow(of: app)
                 : closeFocusedWindow(of: app)
             badge.showResult(succeeded ? CornerBadgeKind(mode: mode) : .denied, on: screen)
-            if succeeded { focusNextWindow() }
+            if succeeded { focusNextWindow(excluding: app) }
         }
         refreshPreviewAfterAction()
     }
@@ -248,13 +248,84 @@ final class CornerClickMonitor: ObservableObject {
         return (value as! AXUIElement)
     }
 
+    /// 当前手势的目标 App。
+    ///
+    /// 不能只看 `frontmostApplication`：当最上层窗口是灰色未激活态时（例如前台 App 的窗口已全部最小化/关闭，
+    /// 或前台是 Finder 桌面），前台 App 并没有可操作的窗口；此时必须以下层最上层可见窗口的所属 App 为目标，
+    /// 否则 `focusedWindow` 为 nil → 动作返回 false → `focusNextWindow` 不执行，焦点永远切不下去。
+    private func targetApp() -> NSRunningApplication? {
+        let ourPID = ProcessInfo.processInfo.processIdentifier
+        if let front = NSWorkspace.shared.frontmostApplication {
+            // 本 App 自己在前台（设置窗 / 菜单栏交互）时不做手势
+            guard front.processIdentifier != ourPID else { return nil }
+            // 前台 App 必须真的在屏上有一扇常规窗口，且能取到 AX 窗口，才以它为目标。
+            // 仅凭 AX 判断不可靠：例如访达只显示桌面时（菜单栏是「访达」、最上层窗口是别的 App 的灰色窗口），
+            // AX 仍可能返回桌面元素，导致误把访达当成目标、动作失败卡死。
+            if hasOnScreenNormalWindow(front), focusedWindow(of: front) != nil { return front }
+        }
+        return topmostWindowApp(excluding: ourPID)
+    }
+
+    /// 在屏的「普通 App 标准窗口」列表（CGWindowList 按前到后排序）
+    private func onScreenNormalWindows() -> [[String: Any]] {
+        guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                      kCGNullWindowID) as? [[String: Any]] else { return [] }
+        let ourPID = ProcessInfo.processInfo.processIdentifier
+        return infos.filter { info in
+            guard
+                let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                pid != ourPID,
+                (info[kCGWindowIsOnscreen as String] as? Bool) ?? true,
+                let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                let alpha = info[kCGWindowAlpha as String] as? Double, alpha >= 0.9,
+                let bounds = info[kCGWindowBounds as String] as? [String: CGFloat],
+                let w = bounds["Width"], w >= 100,
+                let h = bounds["Height"], h >= 50,
+                let app = NSRunningApplication(processIdentifier: pid),
+                !app.isTerminated, !app.isHidden,
+                app.activationPolicy == .regular
+            else { return false }
+            return true
+        }
+    }
+
+    private func hasOnScreenNormalWindow(_ app: NSRunningApplication) -> Bool {
+        onScreenNormalWindows().contains {
+            ($0[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier
+        }
+    }
+
+    /// 屏幕最上层一个「普通 App 的标准窗口」的所属 App（CGWindowList 按前到后排序）
+    private func topmostWindowApp(excluding excludedPID: pid_t? = nil) -> NSRunningApplication? {
+        for info in onScreenNormalWindows() {
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                  pid != excludedPID,
+                  let app = NSRunningApplication(processIdentifier: pid) else { continue }
+            return app
+        }
+        return nil
+    }
+
     private func focusedWindow(of app: NSRunningApplication) -> AXUIElement? {
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        var focusedWindow: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWindow) == .success else {
-            return nil
+        // 优先取焦点窗口 / 主窗口；灰色未激活的 App 可能两者都取不到，再退回到它的第一个未最小化窗口
+        for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(axApp, attribute as CFString, &value) == .success,
+                  let window = axElement(value), !isMinimized(window) else { continue }
+            return window
         }
-        return axElement(focusedWindow)
+        var windows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windows) == .success,
+              let list = windows as? [AXUIElement] else { return nil }
+        return list.first { !isMinimized($0) }
+    }
+
+    private func isMinimized(_ window: AXUIElement) -> Bool {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+        return CFBooleanGetValue((value as! CFBoolean))
     }
 
     private func closeFocusedWindow(of app: NSRunningApplication) -> Bool {
@@ -294,29 +365,34 @@ final class CornerClickMonitor: ObservableObject {
         return true
     }
 
-    private func focusNextWindow() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+    /// 动作执行后把焦点交给下一个窗口。
+    /// - 同一 App 还有其他窗口时，系统会自动聚焦它的下一扇窗，此时不做任何事；
+    /// - 只有前台 App 已经没有任何可用窗口（最上层窗口变成灰色未激活态）时，才主动激活下方最上层窗口的 App。
+    ///   被操作的 App 必须排除：最小化/关闭动画期间它的窗口仍留在在屏窗口列表里，不排除会重新激活它自己。
+    private func focusNextWindow(excluding app: NSRunningApplication) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
             guard let self, self.isEnabled else { return }
-            guard let infos = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
-                    as? [[String: Any]] else { return }
             let ourPID = ProcessInfo.processInfo.processIdentifier
-            for info in infos {
-                guard
-                    let pid = info[kCGWindowOwnerPID as String] as? pid_t,
-                    pid != ourPID,
-                    let app = NSRunningApplication(processIdentifier: pid),
-                    app.activationPolicy == .regular,
-                    let bounds = info[kCGWindowBounds as String] as? [String: CGFloat],
-                    let w = bounds["Width"], w >= 100,
-                    let h = bounds["Height"], h >= 50,
-                    let layer = info[kCGWindowLayer as String] as? Int,
-                    layer == 0,
-                    let alpha = info[kCGWindowAlpha as String] as? Double,
-                    alpha >= 0.9
-                else { continue }
-                _ = app.activate(options: [])
+            if let front = NSWorkspace.shared.frontmostApplication,
+               front.processIdentifier != ourPID,
+               self.hasOnScreenNormalWindow(front),
+               self.focusedWindow(of: front) != nil {
                 return
             }
+            guard let next = self.topmostWindowApp(excluding: app.processIdentifier) else { return }
+            self.makeFrontmost(next)
         }
+    }
+
+    /// 把目标 App 提到前台。
+    /// macOS 14 起 App 激活是协作式的：本 App 是 accessory 且几乎从不处于 active，
+    /// 直接 `NSRunningApplication.activate(options:)` 可能被系统静默拒绝（返回 false），导致最上层窗口停在灰色态。
+    /// 这里优先通过辅助功能把目标 App 的 `kAXFrontmostAttribute` 置为 true，失败再回退到 activate。
+    private func makeFrontmost(_ app: NSRunningApplication) {
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        if AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success {
+            return
+        }
+        _ = app.activate(options: [])
     }
 }
