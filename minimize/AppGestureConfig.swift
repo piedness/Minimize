@@ -1,6 +1,6 @@
 //
 //  AppGestureConfig.swift
-//  minimize
+//  macOSextension
 //
 //  Created by piednes on 2026-06-17.
 //

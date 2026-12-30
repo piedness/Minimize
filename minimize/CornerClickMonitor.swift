@@ -1,6 +1,6 @@
 //
 //  CornerClickMonitor.swift
-//  minimize
+//  macOSextension
 //
 //  Created by piednes on 2026-06-14.
 //
@@ -24,8 +24,6 @@ final class CornerClickMonitor: ObservableObject {
 
     /// 悬停意图延迟：短暂过滤「只是路过角落」的指针，避免徽标误闪
     private let hoverIntentDelay: TimeInterval = 0.07
-    /// 单击/双击判定窗口：短于系统双击间隔以降低单击延迟；超过该窗口的第二击按新的单击处理
-    private let clickDecisionDelay: TimeInterval = 0.25
     /// 判定双击时允许的指针位移（同一角落内的轻微抖动）
     private let doubleClickSlop: CGFloat = 8
     private var globalClickMonitor: Any?
@@ -178,7 +176,7 @@ final class CornerClickMonitor: ObservableObject {
         badge.press(on: screen, kind: CornerBadgeKind(mode: mode))
 
         // 使用 common 模式，避免右键同时弹出菜单时主线程进入 event tracking 导致计时器停摆
-        let timer = Timer(timeInterval: clickDecisionDelay, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: NSEvent.doubleClickInterval, repeats: false) { [weak self] _ in
             guard let self, let pending = self.pendingClick else { return }
             self.pendingClick = nil
             guard self.isEnabled else { return }
