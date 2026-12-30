@@ -57,7 +57,7 @@ enum SettingsTheme {
     static let tabVisualWidth: CGFloat = 76
     static let tabCornerRadius: CGFloat = 8
     /// 两列布局：左侧标签右对齐 + 右侧控件列，整块在窗口内水平居中
-    static let labelWidth: CGFloat = 52
+    static let labelWidth: CGFloat = 65
     static let labelGap: CGFloat = 16
     static let controlWidth: CGFloat = 212
     static var contentBlockWidth: CGFloat { labelWidth + labelGap + controlWidth }
@@ -605,6 +605,8 @@ struct SettingsView: View {
     @State private var showClearConfirmation = false
     @State private var showPermissionHelp = false
     @State private var isHelpHovering = false
+    @StateObject private var launchAtLogin = LaunchAtLoginController()
+    @State private var showDisableLaunchAtLoginConfirmation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -627,6 +629,7 @@ struct SettingsView: View {
             batchSingleMode = gestureConfig.singleClickDefaultMode
             batchDoubleMode = gestureConfig.doubleClickDefaultMode
             isAccessibilityGranted = AccessibilityPermission.isGranted
+            launchAtLogin.refresh()
         }
         .onReceive(NSWorkspace.shared.notificationCenter
             .publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in refresh() }
@@ -636,6 +639,7 @@ struct SettingsView: View {
             .publisher(for: NSWorkspace.didActivateApplicationNotification)) { _ in refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             isAccessibilityGranted = AccessibilityPermission.isGranted
+            launchAtLogin.refresh()
         }
     }
 
@@ -674,6 +678,9 @@ struct SettingsView: View {
 
     private var generalTab: some View {
         VStack(alignment: .leading, spacing: 0) {
+            launchAtLoginRow
+                .padding(.top, 12)
+
             VStack(spacing: 10) {
                 globalRow("单击右键", selection: $batchSingleMode,
                           accessibilityTitle: "单击右键的默认行为")
@@ -681,11 +688,11 @@ struct SettingsView: View {
                 globalRow("双击右键", selection: $batchDoubleMode,
                           accessibilityTitle: "双击右键的默认行为")
             }
-            .padding(.top, 22)
+            .padding(.top, 10)
 
             accessibilityStatusRow
                 .padding(.leading, SettingsTheme.controlLeading)
-                .padding(.top, 16)
+                .padding(.top, 12)
 
             OutlineButton(title: "应用并清除单独设定...") {
                 showClearConfirmation = true
@@ -697,18 +704,76 @@ struct SettingsView: View {
                 Text("所有 App 的单独手势设定将被清除，统一使用当前全局默认。")
             }
             .padding(.leading, SettingsTheme.controlLeading)
-            .padding(.top, 14)
+            .padding(.top, 12)
 
             Text("以上为全局默认；单独配置请在「应用程序」中调整。")
                 .font(.system(size: 11))
                 .foregroundStyle(SettingsTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, SettingsTheme.controlLeading)
-                .padding(.top, 7)
+                .padding(.top, 6)
 
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    // MARK: - 开机自启动
+
+    private var launchAtLoginRow: some View {
+        HStack(spacing: SettingsTheme.labelGap) {
+            Text("开机自启动")
+                .font(.system(size: 13))
+                .foregroundStyle(SettingsTheme.textSecondary)
+                .frame(width: SettingsTheme.labelWidth, alignment: .trailing)
+
+            HStack(spacing: 8) {
+                SettingsCheckbox(isOn: launchAtLoginBinding, accessibilityLabel: "开机自启动")
+                    .alert("关闭开机自启动？", isPresented: $showDisableLaunchAtLoginConfirmation) {
+                        Button("关闭", role: .destructive) { launchAtLogin.disable() }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("关闭后，Minimize 将不会在登录 Mac 时自动启动。")
+                    }
+
+                if launchAtLogin.state == .requiresApproval {
+                    Text("需在系统设置中允许")
+                        .font(.system(size: 11))
+                        .foregroundStyle(SettingsTheme.amber)
+                        .help("已在「系统设置 → 通用 → 登录项」中被关闭，点击勾选框前往允许")
+                }
+            }
+            .alert("操作失败", isPresented: errorAlertBinding) {
+                Button("好", role: .cancel) { launchAtLogin.errorMessage = nil }
+            } message: {
+                Text(launchAtLogin.errorMessage ?? "")
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(height: 18)
+        .padding(.leading, SettingsTheme.labelLeading)
+    }
+
+    private var launchAtLoginBinding: Binding<Bool> {
+        Binding(
+            get: { launchAtLogin.isEnabled },
+            set: { newValue in
+                if newValue {
+                    launchAtLogin.enable()
+                } else if launchAtLogin.isEnabled {
+                    // 取消勾选不直接生效，先弹确认框避免误操作
+                    showDisableLaunchAtLoginConfirmation = true
+                }
+            }
+        )
+    }
+
+    private var errorAlertBinding: Binding<Bool> {
+        Binding(
+            get: { launchAtLogin.errorMessage != nil },
+            set: { if !$0 { launchAtLogin.errorMessage = nil } }
+        )
     }
 
     private func globalRow(_ title: String,
@@ -822,6 +887,7 @@ struct SettingsView: View {
                         .padding(.top, 6)
                         .padding(.bottom, 8)
                     }
+                    .scrollIndicators(.automatic)
                     .frame(maxHeight: .infinity)
                 }
             }
@@ -856,6 +922,51 @@ struct SettingsView: View {
         gestureConfig.doubleClickDefaultMode = batchDoubleMode
         gestureConfig.setAllApps()
         refresh()
+    }
+}
+
+/// 自绘复选框：与设置页配色一致（开启为强调色底 + 深色对勾，关闭为描边空框）
+private struct SettingsCheckbox: View {
+    @Binding var isOn: Bool
+    let accessibilityLabel: String
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .fill(fillColor)
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: 1)
+                if isOn {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .heavy))
+                        .foregroundStyle(Color(hex: 0x1A1A1A))
+                }
+            }
+            .frame(width: 16, height: 16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressFeedbackButtonStyle())
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isOn)
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(isOn ? "已开启" : "已关闭")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private var fillColor: Color {
+        if isOn { return SettingsTheme.accent }
+        return isHovering ? Color(hex: 0x2F2F2F) : Color(hex: 0x252525)
+    }
+
+    private var borderColor: Color {
+        if isOn { return SettingsTheme.accent }
+        return isHovering ? Color(hex: 0x8C8C8C) : Color(hex: 0x5C5C5C)
     }
 }
 
